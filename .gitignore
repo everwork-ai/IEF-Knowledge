@@ -1,0 +1,15 @@
+# Qdrant vector DB (binary, large)
+qdrant_db/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# Virtual env
+venv/
+.env
+
+# OS files
+.DS_Store

@@ -1,0 +1,33 @@
+# Knowledge Base Configuration
+
+paths:
+  sessions_dir: ~/.hermes/sessions/
+  wiki_dir: ~/.hermes/wiki/
+  wiki_pages: ~/.hermes/wiki/pages/
+  qdrant_db: ~/.hermes/knowledge/qdrant_db/
+  index_file: ~/.hermes/knowledge/index.json
+
+model:
+  embedding: BAAI/bge-m3
+  torch_dtype: float16
+  dense_dim: 1024
+  device: auto  # auto / cpu / cuda / mps
+
+qdrant:
+  collection_name: hermes_sessions
+  distance: Cosine
+  memmap_threshold: 20000
+  batch_size: 256
+
+chunking:
+  strategy: turn  # "turn" = by role boundary (assistant+user pairs)
+  max_tokens: 2000  # approximate, for safety cap
+  min_chars: 50  # skip very short chunks
+
+compile:
+  llm_api: dashscope  # reserved for future LLM compilation
+  max_pages_per_run: 15
+
+lint:
+  orphan_threshold_days: 14  # pages with no incoming links after N days
+  report_dir: ~/.hermes/wiki/
