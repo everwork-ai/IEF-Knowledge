@@ -96,3 +96,36 @@ All entries are `observation` type — no self-promotion to `accepted_fact`.
 ---
 
 *Delivered by ief-operator executing one bounded Stage E execution cycle. No code changes, no cross-repo mutations, no self-approvals.*
+
+---
+
+## 4. E5 Re-Validation (trigger ief_stage_e_e5_knowledge_20260614_000000)
+
+| Field | Value |
+|---|---|
+| Entry type | `observation` |
+| Source | Trigger file `ief_stage_e_e5_knowledge_20260614_000000.json` |
+| Classification | `STAGE_E_EXECUTION_REPORT` |
+| Trigger id | `ief_stage_e_e5_knowledge_20260614_000000` |
+| Executed at | 2026-06-14T00:10:00+08:00 |
+| Actor | ief-operator |
+| Repo | `everwork-ai/IEF-Knowledge` |
+| Branch | `main` |
+| HEAD SHA | `401d26c` |
+| Directive comment | [4656157659](https://github.com/everwork-ai/IEF-Knowledge/issues/3#issuecomment-4656157659) |
+| Review decision | [4656524785](https://github.com/everwork-ai/IEF-Knowledge/issues/3#issuecomment-4656524785) — `PASSED` |
+| Deliverables verified | D1–D7 (8 files, all present, unchanged from commit `f538e0b`) |
+| Changes required | None — all deliverables already delivered |
+| Code changes | None |
+| Cross-repo writes | None attempted |
+| Forbidden actions | None attempted |
+
+### 4.1 Dedupe Key
+
+```
+stage_e::STAGE_E_EXECUTION_REPORT::IEF-Knowledge::3::knowledge-e5-revalid::trigger_ief_stage_e_e5_knowledge_20260614_000000
+```
+
+---
+
+*Re-validated by ief-operator Stage E5 execution, 2026-06-14. All entries are `observation` type until reviewed and promoted by Controller.*
