@@ -1,0 +1,452 @@
+openapi: 3.1.0
+info:
+  title: IEF Knowledge Run Summary Contract v0
+  version: 0.1.0
+  description: |
+    Run Summary schema for IEF-Knowledge consumer adoption.
+    
+    A Run Summary is an append-only, evidence-linked knowledge object that captures
+    the outcome of a task run with:
+    - Source attribution and evidence references
+    - Completion/failure/blocked states aligned with RunEvent lifecycle
+    - Traceability back to Operations ledger and Runners artifacts
+    - No mutation of upstream RunEvent or ArtifactRef objects
+    
+    **Hard boundaries:**
+    - Run Summary must NOT define task lifecycle state (only reflects it)
+    - Run Summary must NOT override Operations ledger
+    - Run Summary must NOT create or mutate TaskEnvelope/RunEvent/ArtifactRef
+    - Run Summary must NOT use Redis/WorkContext/chat history as durable truth
+    - Run Summary must NOT invent missing evidence
+    
+    This contract defines the declarative schema only. No runtime implementation.
+  x-ief-authorization:
+    controller_decision: NEXT_WORK_AUTHORIZATION_AFTER_GUARDRAIL_AND_CONTRACTS
+    priority: P0
+    classification: KNOWLEDGE_CONTEXT_AND_RUN_SUMMARY_V0_AUTHORIZED
+  x-ief-hard-constraints:
+    - Run Summaries are append-only
+    - No mutation of upstream RunEvent/ArtifactRef
+    - No invention of missing evidence
+    - No override of Operations ledger
+
+paths:
+  /run-summaries:
+    post:
+      operationId: createRunSummary
+      summary: Create a new Run Summary (append-only)
+      description: |
+        Creates a new Run Summary object. This is an append-only operation.
+        The Run Summary captures the outcome of a task run with evidence references.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunSummary'
+      responses:
+        '201':
+          description: Run Summary created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  run_summary_id:
+                    type: string
+                    format: uuid
+                  created_at:
+                    type: string
+                    format: date-time
+                  evidence_valid:
+                    type: boolean
+        '400':
+          description: Invalid Run Summary (missing evidence, invalid references)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+        '409':
+          description: Run Summary ID conflict (use new UUID)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+  /run-summaries/{run_summary_id}:
+    get:
+      operationId: getRunSummary
+      summary: Retrieve a Run Summary by ID
+      parameters:
+        - name: run_summary_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Run Summary retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunSummary'
+        '404':
+          description: Run Summary not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+  /run-summaries/by-run/{run_id}:
+    get:
+      operationId: getRunSummariesByRunId
+      summary: Retrieve all Run Summaries for a specific run
+      parameters:
+        - name: run_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Run Summaries retrieved
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RunSummary'
+        '404':
+          description: No Run Summaries found for this run_id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+components:
+  schemas:
+    RunSummary:
+      type: object
+      required:
+        - run_summary_id
+        - run_id
+        - task_id
+        - run_state
+        - outcome
+        - evidence_refs
+        - source_attribution
+        - created_at
+        - created_by
+      properties:
+        run_summary_id:
+          type: string
+          format: uuid
+          description: Unique identifier for this Run Summary (immutable after creation)
+        
+        run_id:
+          type: string
+          format: uuid
+          description: The run_id this summary describes (must match RunEvent.run_id)
+        
+        task_id:
+          type: string
+          format: uuid
+          description: The task_id associated with this run (must match TaskEnvelope.task_id)
+        
+        run_state:
+          type: string
+          enum:
+            - completed
+            - failed
+            - blocked
+            - cancelled
+            - timed_out
+          description: |
+            Final state of the run (aligned with RunEvent lifecycle states).
+            This is a REFLECTION of the run state, not a definition.
+            The authoritative source is the Operations ledger RunEvent chain.
+        
+        outcome:
+          type: object
+          required:
+            - outcome_type
+            - summary
+          properties:
+            outcome_type:
+              type: string
+              enum:
+                - success
+                - partial_success
+                - failure
+                - blocked
+                - cancelled
+                - timed_out
+              description: Categorized outcome of the run
+            summary:
+              type: string
+              description: Human-readable outcome summary
+            artifacts_produced:
+              type: array
+              items:
+                type: object
+                properties:
+                  artifact_id:
+                    type: string
+                    format: uuid
+                    description: Artifact identifier (must match ArtifactRef.artifact_id)
+                  artifact_type:
+                    type: string
+                  artifact_uri:
+                    type: string
+                    format: uri
+                  description:
+                    type: string
+              description: Artifacts produced during this run (references to ArtifactRef objects)
+            artifacts_consumed:
+              type: array
+              items:
+                type: object
+                properties:
+                  artifact_id:
+                    type: string
+                    format: uuid
+                  artifact_type:
+                    type: string
+                  artifact_uri:
+                    type: string
+                    format: uri
+                  description:
+                    type: string
+              description: Artifacts consumed during this run
+            errors:
+              type: array
+              items:
+                type: object
+                properties:
+                  error_code:
+                    type: string
+                  error_message:
+                    type: string
+                  error_source:
+                    type: string
+                    enum: [runner, worker, external_dependency, validation, timeout]
+                  timestamp:
+                    type: string
+                    format: date-time
+                  retryable:
+                    type: boolean
+              description: Errors encountered during the run
+        
+        evidence_refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceRef'
+          minItems: 1
+          description: |
+            References to upstream evidence. At least one EvidenceRef is required.
+            Evidence chain must trace back to Operations ledger and Runners artifacts.
+        
+        source_attribution:
+          type: object
+          required:
+            - source_type
+            - source_id
+            - captured_by
+            - captured_at
+          properties:
+            source_type:
+              type: string
+              enum:
+                - operations_ledger
+                - run_event_chain
+                - runner_output
+                - worker_output
+              description: Type of source that produced this summary
+            source_id:
+              type: string
+              description: Identifier of the source (ledger_entry_id, run_id, etc.)
+            source_uri:
+              type: string
+              format: uri
+              description: Optional URI to the source artifact
+            captured_by:
+              type: string
+              description: Agent or system that captured this summary
+            captured_at:
+              type: string
+              format: date-time
+              description: When this summary was captured
+        
+        run_metadata:
+          type: object
+          properties:
+            runner_type:
+              type: string
+              enum: [claudecode, qoder, hermes, openclaw, custom]
+              description: Type of runner that executed the task
+            runner_version:
+              type: string
+              description: Version of the runner
+            started_at:
+              type: string
+              format: date-time
+              description: When the run started (from RunEvent.started)
+            completed_at:
+              type: string
+              format: date-time
+              description: When the run completed (from RunEvent.completed/failed/blocked)
+            duration_seconds:
+              type: number
+              description: Total run duration in seconds
+            resource_usage:
+              type: object
+              properties:
+                cpu_seconds:
+                  type: number
+                memory_mb:
+                  type: number
+                network_bytes:
+                  type: integer
+              description: Resource usage metrics (if available)
+        
+        verification_status:
+          type: object
+          properties:
+            verification_required:
+              type: boolean
+              description: Whether this run summary requires verification
+            verification_status:
+              type: string
+              enum:
+                - pending
+                - verified
+                - failed_verification
+                - not_required
+              description: Current verification status
+            verified_by:
+              type: string
+              description: Verifier identifier
+            verified_at:
+              type: string
+              format: date-time
+              description: When verification occurred
+            verification_notes:
+              type: string
+              description: Verification comments or rationale
+        
+        created_at:
+          type: string
+          format: date-time
+          description: When this Run Summary was created (immutable)
+        
+        created_by:
+          type: string
+          description: Agent or system that created this Run Summary
+        
+        append_only:
+          type: boolean
+          const: true
+          default: true
+          description: Run Summaries are append-only. No overwrites or mutations allowed.
+    
+    EvidenceRef:
+      type: object
+      required:
+        - ref_type
+        - ref_id
+        - ref_uri
+      properties:
+        ref_type:
+          type: string
+          enum:
+            - ledger_entry
+            - run_event
+            - artifact_ref
+            - task_envelope
+            - runner_output
+            - worker_output
+            - verification_result
+          description: Type of upstream artifact being referenced
+        
+        ref_id:
+          type: string
+          description: Identifier of the referenced artifact
+        
+        ref_uri:
+          type: string
+          format: uri
+          description: Resolvable URI to the referenced artifact
+        
+        ref_hash:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: SHA-256 hash of the referenced artifact (for integrity verification)
+        
+        ref_timestamp:
+          type: string
+          format: date-time
+          description: When the referenced artifact was created
+        
+        ref_context:
+          type: object
+          properties:
+            repo:
+              type: string
+              description: Repository containing the artifact
+            branch:
+              type: string
+              description: Branch containing the artifact
+            commit_sha:
+              type: string
+              description: Commit SHA at time of reference
+          description: Context for locating the referenced artifact
+    
+    KnowledgeError:
+      type: object
+      required:
+        - error_code
+        - message
+        - timestamp
+      properties:
+        error_code:
+          type: string
+          enum:
+            - INVALID_RUN_SUMMARY
+            - MISSING_EVIDENCE
+            - INVALID_EVIDENCE_REF
+            - BROKEN_EVIDENCE_CHAIN
+            - RUN_STATE_MISMATCH
+            - MUTATION_ATTEMPTED
+            - DUPLICATE_RUN_SUMMARY_ID
+            - RUN_NOT_FOUND_IN_LEDGER
+          description: Machine-readable error code
+        message:
+          type: string
+          description: Human-readable error message
+        timestamp:
+          type: string
+          format: date-time
+          description: When the error occurred
+        context:
+          type: object
+          additionalProperties: true
+          description: Additional error context
+        evidence_chain_diagnostics:
+          type: object
+          properties:
+            total_refs:
+              type: integer
+            valid_refs:
+              type: integer
+            broken_refs:
+              type: array
+              items:
+                type: object
+                properties:
+                  ref_id:
+                    type: string
+                  failure_reason:
+                    type: string
+          description: Diagnostics for evidence chain validation failures
