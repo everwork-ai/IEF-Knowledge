@@ -1,0 +1,450 @@
+openapi: 3.1.0
+info:
+  title: IEF Knowledge Context Pack Contract v0
+  version: 0.1.0
+  description: |
+    Context Pack schema for IEF-Knowledge consumer adoption.
+    
+    A Context Pack is an append-only, evidence-linked knowledge object that:
+    - References upstream evidence (Operations ledger, RunEvent, ArtifactRef)
+    - Maintains source attribution and evidence chains
+    - Distinguishes observation vs evidence vs accepted_fact vs decision vs reusable_knowledge
+    - Enforces review-gated promotion (no auto-promotion to reusable_knowledge)
+    - Never overwrites or mutates existing knowledge objects
+    
+    **Hard boundaries:**
+    - Knowledge must NOT define task lifecycle state
+    - Knowledge must NOT override Operations ledger
+    - Knowledge must NOT create TaskEnvelope or mutate RunEvent/ArtifactRef
+    - Knowledge must NOT use Redis/WorkContext/chat history as durable truth
+    - Knowledge must NOT invent missing evidence
+    
+    This contract defines the declarative schema only. No runtime implementation.
+  x-ief-authorization:
+    controller_decision: NEXT_WORK_AUTHORIZATION_AFTER_GUARDRAIL_AND_CONTRACTS
+    priority: P0
+    classification: KNOWLEDGE_CONTEXT_AND_RUN_SUMMARY_V0_AUTHORIZED
+  x-ief-hard-constraints:
+    - Knowledge objects are append-only
+    - No auto-promotion to reusable_knowledge (review-gated)
+    - No mutation of upstream Operations/Runners/Adapters artifacts
+    - No invention of missing evidence
+    - No override of Operations ledger
+
+paths:
+  /context-packs:
+    post:
+      operationId: createContextPack
+      summary: Create a new Context Pack (append-only)
+      description: |
+        Creates a new Context Pack object. This is an append-only operation.
+        The Context Pack references upstream evidence and maintains source attribution.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContextPack'
+      responses:
+        '201':
+          description: Context Pack created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  context_pack_id:
+                    type: string
+                    format: uuid
+                  created_at:
+                    type: string
+                    format: date-time
+                  evidence_chain_valid:
+                    type: boolean
+        '400':
+          description: Invalid Context Pack (missing evidence, invalid references)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+        '409':
+          description: Context Pack ID conflict (use new UUID)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+  /context-packs/{context_pack_id}:
+    get:
+      operationId: getContextPack
+      summary: Retrieve a Context Pack by ID
+      parameters:
+        - name: context_pack_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Context Pack retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContextPack'
+        '404':
+          description: Context Pack not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+components:
+  schemas:
+    ContextPack:
+      type: object
+      required:
+        - context_pack_id
+        - knowledge_type
+        - subject
+        - content
+        - evidence_refs
+        - source_attribution
+        - freshness
+        - created_at
+        - created_by
+      properties:
+        context_pack_id:
+          type: string
+          format: uuid
+          description: Unique identifier for this Context Pack (immutable after creation)
+        
+        knowledge_type:
+          type: string
+          enum:
+            - observation
+            - evidence
+            - accepted_fact
+            - decision
+            - reusable_knowledge
+          description: |
+            Knowledge classification:
+            - observation: Raw captured data (no validation yet)
+            - evidence: Validated observation with source attribution
+            - accepted_fact: Evidence that passed review gates
+            - decision: Human or agent decision with rationale
+            - reusable_knowledge: Review-gated knowledge approved for reuse (no auto-promotion)
+        
+        subject:
+          type: object
+          required:
+            - subject_type
+            - subject_id
+          properties:
+            subject_type:
+              type: string
+              enum:
+                - task
+                - run
+                - pr
+                - issue
+                - artifact
+                - workflow
+                - custom
+              description: Type of subject this Context Pack describes
+            subject_id:
+              type: string
+              description: Identifier of the subject (task_id, run_id, pr_number, etc.)
+            subject_ref:
+              type: string
+              format: uri
+              description: Optional URI reference to the subject
+        
+        content:
+          type: object
+          required:
+            - summary
+          properties:
+            summary:
+              type: string
+              description: Human-readable summary of the knowledge
+            structured_data:
+              type: object
+              additionalProperties: true
+              description: Optional structured data (JSON Schema validated if schema_ref provided)
+            schema_ref:
+              type: string
+              format: uri
+              description: Optional JSON Schema URI for structured_data validation
+            tags:
+              type: array
+              items:
+                type: string
+              description: Optional tags for categorization
+        
+        evidence_refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextRef'
+          minItems: 1
+          description: |
+            References to upstream evidence. At least one ContextRef is required.
+            Evidence chain must trace back to Operations/Runners/Adapters artifacts.
+        
+        source_attribution:
+          type: object
+          required:
+            - source_type
+            - source_id
+          properties:
+            source_type:
+              type: string
+              enum:
+                - operations_ledger
+                - run_event
+                - artifact_ref
+                - adapter_event
+                - human_input
+                - agent_inference
+              description: Type of source that produced this knowledge
+            source_id:
+              type: string
+              description: Identifier of the source (ledger_entry_id, run_id, artifact_id, etc.)
+            source_uri:
+              type: string
+              format: uri
+              description: Optional URI to the source artifact
+            captured_by:
+              type: string
+              description: Agent or system that captured this knowledge
+            captured_at:
+              type: string
+              format: date-time
+              description: When this knowledge was captured
+        
+        freshness:
+          type: object
+          required:
+            - freshness_status
+            - last_verified_at
+          properties:
+            freshness_status:
+              type: string
+              enum:
+                - fresh
+                - stale
+                - expired
+                - unverified
+              description: |
+                Freshness status:
+                - fresh: Evidence is current and valid
+                - stale: Evidence may be outdated (check upstream)
+                - expired: Evidence is no longer valid
+                - unverified: Evidence not yet validated
+            last_verified_at:
+              type: string
+              format: date-time
+              description: When this knowledge was last verified against upstream evidence
+            expires_at:
+              type: string
+              format: date-time
+              description: Optional expiration timestamp
+            verification_chain:
+              type: array
+              items:
+                type: object
+                properties:
+                  verified_at:
+                    type: string
+                    format: date-time
+                  verified_by:
+                    type: string
+                  verification_result:
+                    type: string
+                    enum: [valid, invalid, partial]
+                  notes:
+                    type: string
+              description: History of verification checks
+        
+        review_status:
+          type: object
+          properties:
+            review_required:
+              type: boolean
+              description: Whether this knowledge type requires review before promotion
+            review_status:
+              type: string
+              enum:
+                - pending
+                - approved
+                - rejected
+                - not_required
+              description: Current review status
+            reviewed_by:
+              type: string
+              description: Reviewer identifier
+            reviewed_at:
+              type: string
+              format: date-time
+              description: When review occurred
+            review_notes:
+              type: string
+              description: Review comments or rationale
+        
+        promotion_history:
+          type: array
+          items:
+            type: object
+            properties:
+              from_type:
+                type: string
+                enum: [observation, evidence, accepted_fact, decision]
+              to_type:
+                type: string
+                enum: [evidence, accepted_fact, decision, reusable_knowledge]
+              promoted_at:
+                type: string
+                format: date-time
+              promoted_by:
+                type: string
+              promotion_rationale:
+                type: string
+          description: |
+            History of knowledge type promotions.
+            Promotion to reusable_knowledge is review-gated (no auto-promotion).
+        
+        created_at:
+          type: string
+          format: date-time
+          description: When this Context Pack was created (immutable)
+        
+        created_by:
+          type: string
+          description: Agent or system that created this Context Pack
+        
+        append_only:
+          type: boolean
+          const: true
+          default: true
+          description: Context Packs are append-only. No overwrites or mutations allowed.
+    
+    ContextRef:
+      type: object
+      required:
+        - ref_type
+        - ref_id
+        - ref_uri
+      properties:
+        ref_type:
+          type: string
+          enum:
+            - ledger_entry
+            - run_event
+            - artifact_ref
+            - task_envelope
+            - adapter_event
+            - verification_result
+            - review_comment
+            - pr_diff
+          description: Type of upstream artifact being referenced
+        
+        ref_id:
+          type: string
+          description: Identifier of the referenced artifact (ledger_entry_id, run_event_id, artifact_id, etc.)
+        
+        ref_uri:
+          type: string
+          format: uri
+          description: Resolvable URI to the referenced artifact
+        
+        ref_hash:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: SHA-256 hash of the referenced artifact (for integrity verification)
+        
+        ref_timestamp:
+          type: string
+          format: date-time
+          description: When the referenced artifact was created
+        
+        ref_context:
+          type: object
+          properties:
+            repo:
+              type: string
+              description: Repository containing the artifact (e.g., "everwork-ai/IEF-Operations")
+            branch:
+              type: string
+              description: Branch containing the artifact
+            commit_sha:
+              type: string
+              description: Commit SHA at time of reference
+            file_path:
+              type: string
+              description: File path within repository (if applicable)
+          description: Context for locating the referenced artifact
+        
+        extraction_metadata:
+          type: object
+          properties:
+            extracted_by:
+              type: string
+              description: Agent or system that extracted this reference
+            extracted_at:
+              type: string
+              format: date-time
+            extraction_method:
+              type: string
+              description: How the reference was extracted (e.g., "ledger_query", "artifact_download")
+          description: Metadata about how this ContextRef was created
+    
+    KnowledgeError:
+      type: object
+      required:
+        - error_code
+        - message
+        - timestamp
+      properties:
+        error_code:
+          type: string
+          enum:
+            - INVALID_CONTEXT_PACK
+            - MISSING_EVIDENCE
+            - INVALID_EVIDENCE_REF
+            - BROKEN_EVIDENCE_CHAIN
+            - REVIEW_REQUIRED
+            - AUTO_PROMOTION_BLOCKED
+            - MUTATION_ATTEMPTED
+            - DUPLICATE_CONTEXT_PACK_ID
+            - STALE_EVIDENCE
+            - EXPIRED_EVIDENCE
+            - UNVERIFIED_EVIDENCE
+          description: Machine-readable error code
+        message:
+          type: string
+          description: Human-readable error message
+        timestamp:
+          type: string
+          format: date-time
+          description: When the error occurred
+        context:
+          type: object
+          additionalProperties: true
+          description: Additional error context
+        evidence_chain_diagnostics:
+          type: object
+          properties:
+            total_refs:
+              type: integer
+            valid_refs:
+              type: integer
+            broken_refs:
+              type: array
+              items:
+                type: object
+                properties:
+                  ref_id:
+                    type: string
+                  failure_reason:
+                    type: string
+          description: Diagnostics for evidence chain validation failures
