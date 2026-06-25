@@ -1,0 +1,1267 @@
+openapi: 3.1.0
+info:
+  title: IEF Knowledge Base Integration Contract v0
+  version: 0.1.0
+  description: |
+    Knowledge Base integration interface for the IEF ecosystem.
+
+    The Knowledge Base is a read-only, evidence-linked, review-gated knowledge
+    storage and retrieval system. It provides:
+    - Passive retrieval of knowledge objects with evidence chain references
+    - Non-authoritative indexing derived from upstream evidence
+    - Evidence-linked storage (Operations ledger -> RunEvent -> ArtifactRef)
+    - Freshness and staleness propagation rules
+    - Query behavior constraints (no inference-as-truth)
+    - Review-gated memory promotion (draft -> pending_review -> verified -> deprecated)
+    - Strict separation from the Operations ledger
+
+    **Hard boundaries:**
+    - Knowledge Base MUST NOT define task lifecycle state (only reflects it)
+    - Knowledge Base MUST NOT override Operations ledger
+    - Knowledge Base MUST NOT create or mutate TaskEnvelope/RunEvent/ArtifactRef
+    - Knowledge Base MUST NOT use Redis/WorkContext/chat history as durable truth
+    - Knowledge Base MUST NOT invent missing evidence
+    - Knowledge Base MUST NOT auto-promote knowledge objects
+    - Knowledge Base MUST NOT make runtime decisions
+
+    This contract defines the declarative interface only. No runtime implementation.
+  x-ief-authorization:
+    controller_decision: POST_MERGE_STAGE_D_NEXT_EXECUTION_GATE
+    decision_classification: STAGE_D_NEXT_EXECUTION_GATE
+    priority: P0
+    relay_comment_id: 4805109198
+    relay_repo: everwork-ai/IEF-Program
+    relay_issue: 11
+    source_comment_id: 4805110531
+    source_repo: everwork-ai/IEF-Knowledge
+    source_issue: 3
+    actor: Coordinator
+  x-ief-hard-constraints:
+    - No task lifecycle control
+    - No execution authority
+    - No mutation of Operations truth
+    - No auto-promotion of knowledge
+    - No runtime decision-making authority
+  x-ief-quality-gates:
+    - Retrieval is strictly passive
+    - All outputs reference evidence chain (Ops -> Runner -> ArtifactRef)
+    - No standalone knowledge truth exists
+    - All memory promotion is review-gated
+
+paths:
+  /knowledge-objects:
+    get:
+      operationId: listKnowledgeObjects
+      summary: List knowledge objects (read-only, paginated)
+      description: |
+        Retrieves a paginated list of knowledge objects. This is a strictly
+        passive operation with no side effects. Results include evidence
+        references and freshness metadata to allow consumers to assess
+        trustworthiness.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [draft, pending_review, verified, deprecated]
+          description: Filter by review status
+        - name: evidence_type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - ledger_entry
+              - run_event
+              - artifact_ref
+              - task_envelope
+              - runner_output
+              - worker_output
+              - verification_result
+          description: Filter by evidence reference type
+        - name: stale_only
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: If true, return only stale knowledge objects
+        - name: created_after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+          description: Filter objects created after this timestamp
+        - name: created_before
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+          description: Filter objects created before this timestamp
+        - name: created_by
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Filter by creator identifier
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+          description: Maximum number of results per page
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Pagination cursor from previous response
+      responses:
+        '200':
+          description: Knowledge objects retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - items
+                  - total_count
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/KnowledgeObject'
+                  total_count:
+                    type: integer
+                    description: Total number of matching objects
+                  next_cursor:
+                    type: string
+                    description: Cursor for next page (null if no more pages)
+                    nullable: true
+        '400':
+          description: Invalid query parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+    post:
+      operationId: createKnowledgeObject
+      summary: Create a new knowledge object in draft status
+      description: |
+        Creates a new knowledge object in draft status. All new objects MUST
+        reference at least one evidence chain entry tracing back to the
+        Operations ledger. Objects created via this endpoint are always
+        initialized as draft and cannot be auto-promoted.
+
+        This operation is append-only. Once created, a knowledge object's
+        knowledge_id is immutable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KnowledgeObjectCreate'
+      responses:
+        '201':
+          description: Knowledge object created in draft status
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - knowledge_id
+                  - review_status
+                  - created_at
+                  - evidence_valid
+                properties:
+                  knowledge_id:
+                    type: string
+                    format: uuid
+                  review_status:
+                    type: string
+                    const: draft
+                  created_at:
+                    type: string
+                    format: date-time
+                  evidence_valid:
+                    type: boolean
+                    description: Whether all evidence references resolved successfully
+        '400':
+          description: Invalid knowledge object (missing evidence, invalid schema)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+        '409':
+          description: Knowledge object ID conflict (use new UUID)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+  /knowledge-objects/{knowledge_id}:
+    get:
+      operationId: getKnowledgeObject
+      summary: Retrieve a single knowledge object by ID
+      description: |
+        Retrieves a single knowledge object with full evidence references
+        and freshness metadata. This is a strictly passive read operation.
+      parameters:
+        - name: knowledge_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Knowledge object retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeObject'
+        '404':
+          description: Knowledge object not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+  /knowledge-objects/{knowledge_id}/evidence:
+    get:
+      operationId: getKnowledgeObjectEvidence
+      summary: Retrieve the evidence chain for a knowledge object
+      description: |
+        Returns the full evidence chain for a knowledge object, including
+        resolution status for each evidence reference. This allows consumers
+        to verify the provenance and integrity of knowledge.
+      parameters:
+        - name: knowledge_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Evidence chain retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - knowledge_id
+                  - evidence_refs
+                  - chain_valid
+                properties:
+                  knowledge_id:
+                    type: string
+                    format: uuid
+                  evidence_refs:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/EvidenceRef'
+                  chain_valid:
+                    type: boolean
+                    description: Whether all evidence references resolve successfully
+                  broken_refs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        ref_id:
+                          type: string
+                        failure_reason:
+                          type: string
+                    description: Evidence references that failed to resolve
+        '404':
+          description: Knowledge object not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+  /knowledge-objects/{knowledge_id}/promote:
+    post:
+      operationId: promoteKnowledgeObject
+      summary: Request promotion of a knowledge object to pending_review
+      description: |
+        Transitions a knowledge object from draft to pending_review status.
+        This is a review-gated operation: the object will NOT be auto-promoted
+        to verified. A review must be created separately.
+
+        Promotion is only allowed from draft status. Objects already in
+        pending_review, verified, or deprecated status cannot be promoted
+        via this endpoint.
+      parameters:
+        - name: knowledge_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - requested_by
+              properties:
+                requested_by:
+                  type: string
+                  description: Agent or human requesting the promotion
+                rationale:
+                  type: string
+                  description: Reason for promotion request
+      responses:
+        '200':
+          description: Knowledge object promoted to pending_review
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  knowledge_id:
+                    type: string
+                    format: uuid
+                  previous_status:
+                    type: string
+                    const: draft
+                  new_status:
+                    type: string
+                    const: pending_review
+                  promoted_at:
+                    type: string
+                    format: date-time
+        '400':
+          description: Promotion not allowed from current status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+        '403':
+          description: Promotion not authorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+        '404':
+          description: Knowledge object not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+  /knowledge-objects/{knowledge_id}/verify:
+    post:
+      operationId: verifyKnowledgeObject
+      summary: Verify a knowledge object after review (review-gated)
+      description: |
+        Transitions a knowledge object from pending_review to verified status.
+        This endpoint requires an associated approved review. Verification
+        cannot occur without a completed review record.
+
+        Only objects in pending_review status with an approved review can
+        be verified.
+      parameters:
+        - name: knowledge_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - review_id
+                - verified_by
+              properties:
+                review_id:
+                  type: string
+                  format: uuid
+                  description: The approved review that authorizes verification
+                verified_by:
+                  type: string
+                  description: Agent or human performing verification
+                verification_notes:
+                  type: string
+                  description: Verification comments or rationale
+      responses:
+        '200':
+          description: Knowledge object verified
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  knowledge_id:
+                    type: string
+                    format: uuid
+                  previous_status:
+                    type: string
+                    const: pending_review
+                  new_status:
+                    type: string
+                    const: verified
+                  verified_at:
+                    type: string
+                    format: date-time
+        '400':
+          description: Verification not allowed (no approved review, wrong status)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+        '403':
+          description: Verification not authorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+        '404':
+          description: Knowledge object or review not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+  /knowledge-objects/{knowledge_id}/deprecate:
+    post:
+      operationId: deprecateKnowledgeObject
+      summary: Deprecate a knowledge object
+      description: |
+        Marks a knowledge object as deprecated. Deprecated objects are still
+        retrievable but flagged as no longer current. Deprecation is
+        irreversible via this API.
+
+        Any knowledge object (draft, pending_review, verified) can be
+        deprecated.
+      parameters:
+        - name: knowledge_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - deprecated_by
+                - reason
+              properties:
+                deprecated_by:
+                  type: string
+                  description: Agent or human deprecating the object
+                reason:
+                  type: string
+                  description: Reason for deprecation
+      responses:
+        '200':
+          description: Knowledge object deprecated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  knowledge_id:
+                    type: string
+                    format: uuid
+                  previous_status:
+                    type: string
+                  new_status:
+                    type: string
+                    const: deprecated
+                  deprecated_at:
+                    type: string
+                    format: date-time
+        '404':
+          description: Knowledge object not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+  /knowledge-objects/search:
+    get:
+      operationId: searchKnowledgeObjects
+      summary: Search knowledge objects (passive, evidence-annotated)
+      description: |
+        Full-text and structured search across knowledge objects. Search
+        results include evidence metadata and freshness indicators.
+
+        **Query behavior constraints:**
+        - Search results carry confidence/evidence metadata
+        - No search result may be treated as authoritative without evidence validation
+        - Results return evidence refs, not standalone facts
+        - Search indexes are non-authoritative and rebuildable from source evidence
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+          description: Search query text
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [draft, pending_review, verified, deprecated]
+          description: Filter by review status
+        - name: exclude_stale
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: If true, exclude stale knowledge objects from results
+        - name: evidence_required
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+          description: If true, only return objects with valid evidence chains
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Search results retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - query
+                  - results
+                  - total_count
+                properties:
+                  query:
+                    type: string
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SearchResult'
+                  total_count:
+                    type: integer
+                  next_cursor:
+                    type: string
+                    nullable: true
+        '400':
+          description: Invalid search query
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+  /reviews:
+    get:
+      operationId: listReviews
+      summary: List review records
+      description: |
+        Retrieves review records with optional filtering. Reviews are
+        append-only records of the review-gated promotion process.
+      parameters:
+        - name: knowledge_object_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Filter reviews by knowledge object ID
+        - name: review_status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, approved, rejected]
+          description: Filter by review status
+        - name: reviewer
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Filter by reviewer identifier
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Reviews retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - items
+                  - total_count
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ReviewRecord'
+                  total_count:
+                    type: integer
+                  next_cursor:
+                    type: string
+                    nullable: true
+
+    post:
+      operationId: createReview
+      summary: Create a review record for a knowledge object
+      description: |
+        Creates a review record for a knowledge object in pending_review
+        status. The review captures the reviewer's assessment, evidence
+        validation, and approval/rejection decision.
+
+        Reviews are append-only. Once created, a review record cannot be
+        modified. A new review must be created for re-evaluation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewRecordCreate'
+      responses:
+        '201':
+          description: Review created
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - review_id
+                  - created_at
+                properties:
+                  review_id:
+                    type: string
+                    format: uuid
+                  created_at:
+                    type: string
+                    format: date-time
+        '400':
+          description: Invalid review (missing fields, knowledge object not in pending_review)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+        '404':
+          description: Knowledge object not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+  /reviews/{review_id}:
+    get:
+      operationId: getReview
+      summary: Retrieve a review record by ID
+      parameters:
+        - name: review_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Review retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewRecord'
+        '404':
+          description: Review not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeError'
+
+components:
+  schemas:
+    KnowledgeObject:
+      type: object
+      required:
+        - knowledge_id
+        - title
+        - content_summary
+        - evidence_refs
+        - freshness_metadata
+        - review_status
+        - source_attribution
+        - created_at
+        - created_by
+      properties:
+        knowledge_id:
+          type: string
+          format: uuid
+          description: Unique identifier for this knowledge object (immutable after creation)
+
+        title:
+          type: string
+          description: Human-readable title for this knowledge object
+
+        content_summary:
+          type: string
+          description: |
+            Summary of the knowledge content. This is a non-authoritative
+            representation; the authoritative source is the evidence chain.
+
+        content_type:
+          type: string
+          enum:
+            - run_outcome
+            - pattern_observation
+            - failure_analysis
+            - configuration_insight
+            - integration_note
+            - contextual_summary
+          description: Classification of knowledge content type
+
+        evidence_refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceRef'
+          minItems: 1
+          description: |
+            References to upstream evidence. At least one EvidenceRef is required.
+            Evidence chain must trace back to Operations ledger and Runners artifacts.
+            No standalone knowledge truth exists without evidence.
+
+        freshness_metadata:
+          $ref: '#/components/schemas/FreshnessMetadata'
+
+        review_status:
+          type: string
+          enum:
+            - draft
+            - pending_review
+            - verified
+            - deprecated
+          description: |
+            Current review status. Promotion is review-gated:
+            draft -> pending_review (via promote endpoint)
+            pending_review -> verified (via verify endpoint, requires approved review)
+            any -> deprecated (via deprecate endpoint)
+            No auto-promotion is allowed.
+
+        review_history:
+          type: array
+          items:
+            type: object
+            properties:
+              review_id:
+                type: string
+                format: uuid
+              action:
+                type: string
+                enum: [promoted, approved, rejected, verified, deprecated]
+              actor:
+                type: string
+              timestamp:
+                type: string
+                format: date-time
+              notes:
+                type: string
+          description: Ordered history of review actions on this object
+
+        source_attribution:
+          type: object
+          required:
+            - source_type
+            - source_id
+            - captured_by
+            - captured_at
+          properties:
+            source_type:
+              type: string
+              enum:
+                - operations_ledger
+                - run_event_chain
+                - runner_output
+                - worker_output
+                - context_pack
+                - run_summary
+              description: Type of upstream source that informed this knowledge
+            source_id:
+              type: string
+              description: Identifier of the source (ledger_entry_id, run_id, context_pack_id, etc.)
+            source_uri:
+              type: string
+              format: uri
+              description: Optional URI to the source artifact
+            captured_by:
+              type: string
+              description: Agent or system that captured this knowledge
+            captured_at:
+              type: string
+              format: date-time
+              description: When this knowledge was captured
+
+        tags:
+          type: array
+          items:
+            type: string
+          description: Optional tags for categorization (non-authoritative)
+
+        related_knowledge_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: References to related knowledge objects (non-authoritative links)
+
+        created_at:
+          type: string
+          format: date-time
+          description: When this knowledge object was created (immutable)
+
+        created_by:
+          type: string
+          description: Agent or system that created this knowledge object
+
+        append_only:
+          type: boolean
+          const: true
+          default: true
+          description: Knowledge objects are append-only. No overwrites of core fields.
+
+    KnowledgeObjectCreate:
+      type: object
+      required:
+        - title
+        - content_summary
+        - evidence_refs
+        - source_attribution
+        - created_by
+      properties:
+        knowledge_id:
+          type: string
+          format: uuid
+          description: Optional client-generated UUID. Server generates if omitted.
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+        content_summary:
+          type: string
+          minLength: 1
+        content_type:
+          type: string
+          enum:
+            - run_outcome
+            - pattern_observation
+            - failure_analysis
+            - configuration_insight
+            - integration_note
+            - contextual_summary
+        evidence_refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceRef'
+          minItems: 1
+        freshness_metadata:
+          $ref: '#/components/schemas/FreshnessMetadata'
+        source_attribution:
+          type: object
+          required:
+            - source_type
+            - source_id
+            - captured_by
+            - captured_at
+          properties:
+            source_type:
+              type: string
+              enum:
+                - operations_ledger
+                - run_event_chain
+                - runner_output
+                - worker_output
+                - context_pack
+                - run_summary
+            source_id:
+              type: string
+            source_uri:
+              type: string
+              format: uri
+            captured_by:
+              type: string
+            captured_at:
+              type: string
+              format: date-time
+        tags:
+          type: array
+          items:
+            type: string
+        related_knowledge_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        created_by:
+          type: string
+
+    EvidenceRef:
+      type: object
+      required:
+        - ref_type
+        - ref_id
+        - ref_uri
+      properties:
+        ref_type:
+          type: string
+          enum:
+            - ledger_entry
+            - run_event
+            - artifact_ref
+            - task_envelope
+            - runner_output
+            - worker_output
+            - verification_result
+            - context_pack
+            - run_summary
+          description: Type of upstream artifact being referenced
+
+        ref_id:
+          type: string
+          description: Identifier of the referenced artifact
+
+        ref_uri:
+          type: string
+          format: uri
+          description: Resolvable URI to the referenced artifact
+
+        ref_hash:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: SHA-256 hash of the referenced artifact (for integrity verification)
+
+        ref_timestamp:
+          type: string
+          format: date-time
+          description: When the referenced artifact was created
+
+        ref_context:
+          type: object
+          properties:
+            repo:
+              type: string
+              description: Repository containing the artifact
+            branch:
+              type: string
+              description: Branch containing the artifact
+            commit_sha:
+              type: string
+              description: Commit SHA at time of reference
+          description: Context for locating the referenced artifact
+
+    FreshnessMetadata:
+      type: object
+      required:
+        - last_verified_at
+        - evidence_age_seconds
+        - staleness_threshold_seconds
+      properties:
+        last_verified_at:
+          type: string
+          format: date-time
+          description: |
+            When this knowledge object was last verified against its evidence
+            chain. Updated on creation and on each verification event.
+
+        evidence_age_seconds:
+          type: number
+          description: |
+            Age in seconds of the oldest evidence reference. Computed from
+            the earliest ref_timestamp in evidence_refs. This is a derived
+            value, not authoritative.
+
+        staleness_threshold_seconds:
+          type: number
+          default: 86400
+          description: |
+            Threshold in seconds after which the knowledge object is considered
+            stale if not re-verified. Default is 24 hours (86400 seconds).
+
+        is_stale:
+          type: boolean
+          description: |
+            Whether this knowledge object is currently stale. Computed from
+            last_verified_at + staleness_threshold_seconds vs current time.
+            Stale knowledge is flagged but not auto-deleted or auto-deprecated.
+
+        upstream_evidence_timestamps:
+          type: array
+          items:
+            type: object
+            properties:
+              evidence_ref_id:
+                type: string
+              evidence_timestamp:
+                type: string
+                format: date-time
+          description: |
+            Individual timestamps for each evidence reference, used to
+            compute evidence_age_seconds and is_stale.
+
+    ReviewRecord:
+      type: object
+      required:
+        - review_id
+        - knowledge_object_id
+        - reviewer
+        - review_status
+        - rationale
+        - reviewed_at
+        - evidence_validated
+      properties:
+        review_id:
+          type: string
+          format: uuid
+          description: Unique identifier for this review (immutable after creation)
+
+        knowledge_object_id:
+          type: string
+          format: uuid
+          description: The knowledge object being reviewed
+
+        reviewer:
+          type: string
+          description: Agent or human performing the review
+
+        review_status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - rejected
+          description: |
+            Current status of the review. Reviews are append-only;
+            status transitions require creating a new review record.
+
+        rationale:
+          type: string
+          description: Reviewer's assessment rationale
+
+        evidence_validated:
+          type: boolean
+          description: Whether the reviewer validated the evidence chain
+
+        evidence_validation_notes:
+          type: string
+          description: Notes on evidence validation
+
+        reviewed_at:
+          type: string
+          format: date-time
+          description: When the review was completed
+
+        review_context:
+          type: object
+          properties:
+            reviewer_type:
+              type: string
+              enum: [human, authorized_agent, controller]
+              description: Type of reviewer
+            decision_basis:
+              type: string
+              enum: [evidence_chain, manual_inspection, automated_validation, combined]
+              description: Basis for the review decision
+            upstream_check_performed:
+              type: array
+              items:
+                type: string
+              description: List of upstream checks performed during review
+          description: Additional context about the review process
+
+        append_only:
+          type: boolean
+          const: true
+          default: true
+          description: Review records are append-only. No modifications after creation.
+
+    ReviewRecordCreate:
+      type: object
+      required:
+        - knowledge_object_id
+        - reviewer
+        - review_status
+        - rationale
+        - evidence_validated
+      properties:
+        review_id:
+          type: string
+          format: uuid
+          description: Optional client-generated UUID. Server generates if omitted.
+        knowledge_object_id:
+          type: string
+          format: uuid
+        reviewer:
+          type: string
+        review_status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - rejected
+        rationale:
+          type: string
+          minLength: 1
+        evidence_validated:
+          type: boolean
+        evidence_validation_notes:
+          type: string
+        review_context:
+          type: object
+          properties:
+            reviewer_type:
+              type: string
+              enum: [human, authorized_agent, controller]
+            decision_basis:
+              type: string
+              enum: [evidence_chain, manual_inspection, automated_validation, combined]
+            upstream_check_performed:
+              type: array
+              items:
+                type: string
+
+    SearchResult:
+      type: object
+      required:
+        - knowledge_object
+        - relevance_score
+        - evidence_summary
+      properties:
+        knowledge_object:
+          $ref: '#/components/schemas/KnowledgeObject'
+        relevance_score:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Search relevance score (non-authoritative ranking metric)
+        evidence_summary:
+          type: object
+          required:
+            - evidence_count
+            - evidence_valid
+          properties:
+            evidence_count:
+              type: integer
+              description: Number of evidence references
+            evidence_valid:
+              type: boolean
+              description: Whether all evidence references resolve
+            oldest_evidence_timestamp:
+              type: string
+              format: date-time
+              description: Timestamp of oldest evidence reference
+            newest_evidence_timestamp:
+              type: string
+              format: date-time
+              description: Timestamp of newest evidence reference
+          description: |
+            Summary of evidence chain for this search result. Consumers must
+            evaluate evidence before treating results as trustworthy.
+        highlight:
+          type: string
+          description: Matched text snippet (non-authoritative, for display only)
+
+    KnowledgeError:
+      type: object
+      required:
+        - error_code
+        - message
+        - timestamp
+      properties:
+        error_code:
+          type: string
+          enum:
+            - INVALID_KNOWLEDGE_OBJECT
+            - MISSING_EVIDENCE
+            - INVALID_EVIDENCE_REF
+            - BROKEN_EVIDENCE_CHAIN
+            - PROMOTION_NOT_ALLOWED
+            - REVIEW_REQUIRED
+            - REVIEW_NOT_APPROVED
+            - STALE_KNOWLEDGE
+            - MUTATION_ATTEMPTED
+            - DUPLICATE_KNOWLEDGE_ID
+            - INVALID_REVIEW
+            - AUTO_PROMOTION_BLOCKED
+            - OPERATIONS_MUTATION_ATTEMPTED
+            - LIFECYCLE_CONTROL_ATTEMPTED
+            - UNAUTHORIZED_REVIEW
+            - OBJECT_NOT_FOUND
+            - INVALID_QUERY
+            - EVIDENCE_NOT_RESOLVABLE
+          description: Machine-readable error code
+        message:
+          type: string
+          description: Human-readable error message
+        timestamp:
+          type: string
+          format: date-time
+          description: When the error occurred
+        context:
+          type: object
+          additionalProperties: true
+          description: Additional error context
+        evidence_chain_diagnostics:
+          type: object
+          properties:
+            total_refs:
+              type: integer
+            valid_refs:
+              type: integer
+            broken_refs:
+              type: array
+              items:
+                type: object
+                properties:
+                  ref_id:
+                    type: string
+                  failure_reason:
+                    type: string
+          description: Diagnostics for evidence chain validation failures
+        constraint_violated:
+          type: string
+          description: Which hard constraint was violated (if applicable)
